@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>908 历史擦除</title>
+<style>
+  body { margin: 0; background: #f4f5f0; color: #202d27; font: 16px/1.6 system-ui, sans-serif; }
+  main { max-width: 38rem; margin: 8vh auto; padding: 1.75rem; background: white; border: 1px solid #d7dfd6; border-radius: 1rem; }
+  h1 { margin-top: 0; }
+  button { font: inherit; padding: .55rem 1rem; border: 1px solid #a8b8aa; border-radius: .5rem; background: white; cursor: pointer; }
+  button:focus-visible { outline: 3px solid #537c66; }
+  button:disabled { opacity: .45; cursor: default; }
+  #erase:not(:disabled) { background: #8d322a; color: white; }
+  #status { min-height: 3.5em; }
+  @media (max-width: 42rem) { main { margin: 1rem; } }
+</style>
+<main>
+  <h1>908 历史擦除</h1>
+  <p>请先烧录 908 历史擦除临时版。此操作永久清除外部 Flash 和内部 PSRAM 的历史数据。将项圈取离充电座并保持供电，预计约 14 分钟或更久。</p>
+  <button id="connect" type="button">连接 908</button>
+  <button id="erase" type="button" disabled>擦除历史</button>
+  <p id="status" role="status">等待连接</p>
+  <p>以串口出现 <code>wipe complete</code> 为准。历史条数可能提前归零。</p>
+</main>
+<script type="module">
+const suffix = "-7d9b-4f2c-8a3e-5b6c7d8e9f10";
+const serviceId = "e12a0000" + suffix;
+const statusId = "e12a0001" + suffix;
+const commandId = "e12a0003" + suffix;
+const connect = document.querySelector("#connect");
+const erase = document.querySelector("#erase");
+const status = document.querySelector("#status");
+let device;
+let statusChar;
+let command;
+let attempted = false;
+
+function show(message) {
+  status.textContent = message;
+}
+
+async function checkDevice() {
+  const value = await statusChar.readValue();
+  if (value.byteLength < 32 || value.getUint8(0) !== 7 ||
+      value.getUint16(18, true) !== 908) {
+    throw new Error("状态确认失败：需要机号 908、协议 v7。");
+  }
+}
+
+function disconnected() {
+  statusChar = undefined;
+  command = undefined;
+  erase.disabled = true;
+  connect.disabled = attempted;
+  show(attempted ? "蓝牙已断开，擦除结果未知。请检查串口。" : "蓝牙已断开。");
+}
+
+if (!navigator.bluetooth) {
+  connect.disabled = true;
+  show("请在支持 Web Bluetooth 的桌面 Chrome 或 Edge 中打开 HTTPS 页面。");
+}
+
+connect.addEventListener("click", async () => {
+  connect.disabled = true;
+  try {
+    device = await navigator.bluetooth.requestDevice({ filters: [{ services: [serviceId] }] });
+    device.addEventListener("gattserverdisconnected", disconnected, { once: true });
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(serviceId);
+    statusChar = await service.getCharacteristic(statusId);
+    command = await service.getCharacteristic(commandId);
+    await checkDevice();
+    erase.disabled = false;
+    show("已从设备 Status 确认机号 908。请确认已烧录历史擦除临时版。");
+  } catch (error) {
+    device?.removeEventListener("gattserverdisconnected", disconnected);
+    if (device?.gatt?.connected) device.gatt.disconnect();
+    disconnected();
+    show("连接或核对失败：" + error.message);
+  }
+});
+
+erase.addEventListener("click", async () => {
+  if (attempted || !command || !device?.gatt?.connected) return;
+  if (!window.confirm("确认当前是已烧录临时擦除固件的 908，并永久擦除它的历史数据？")) return;
+  erase.disabled = true;
+  try {
+    await checkDevice();
+    attempted = true;
+    await command.writeValueWithResponse(Uint8Array.of(0x05));
+    show("设备已应答蓝牙写入。请保持供电，并在串口查看擦除结果。");
+  } catch (error) {
+    show(attempted ? "擦除指令结果不明，请先检查串口：" + error.message : "机号核对失败：" + error.message);
+  }
+});
+</script>
+</html>
